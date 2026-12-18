@@ -146,12 +146,12 @@
       (ok (string= (lexer:token-value (first tokens)) "A"))))
 
   (testing "Unicode escape \\U"
-    #+(or abcl ecl)
-    (skip #+(or abcl ecl) (format nil "~A cannot handle codepoints >U+FFFF (U+1F4A9)"
-                                   #+abcl "ABCL" #+ecl "ECL"))
-    #-(or abcl ecl)
-    (let ((tokens (lexer:lex "\"\\U0001F4A9\"")))
-      (ok (= (char-code (char (lexer:token-value (first tokens)) 0)) #x1F4A9))))
+    (let* ((tokens (lexer:lex "\"\\U0001F4A9\""))
+           (value (lexer:token-value (first tokens))))
+      (ok (equal (map 'list #'char-code value)
+                 (if (= char-code-limit #x10000)
+                     '(#xD83D #xDCA9)
+                     '(#x1F4A9))))))
 
   (testing "Escape e (escape character)"
     (let ((tokens (lexer:lex "\"\\e\"")))

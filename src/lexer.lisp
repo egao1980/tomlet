@@ -251,49 +251,54 @@ Returns (values :continue nil) if quotes are part of content (caller should re-l
        (setf (lexer-position lexer) saved-pos)
        (values :continue quote-count)))))
 
-(defun parse-hex-escape (lexer num-digits)
-  "Parse a hex escape sequence of NUM-DIGITS hex digits and validate Unicode codepoint"
-  (let ((hex-str
-          (with-output-to-string (stream)
-            (loop repeat num-digits
-                  do (when (at-end-p lexer)
-                       (error 'types:toml-parse-error
-                              :message (format nil "Incomplete hex escape sequence (expected ~D digits)" num-digits)))
-                     (let ((ch (current-char lexer)))
-                       (unless (digit-char-p ch 16)
-                         (error 'types:toml-parse-error
-                                :message (format nil "Invalid hex digit in escape sequence: ~C" ch)))
-                       (write-char (advance lexer) stream))))))
-    (let ((code (parse-integer hex-str :radix 16)))
-      ;; Validate Unicode codepoint range
-      (unless (and (>= code 0) (<= code #x10FFFF))
-        (error 'types:toml-parse-error
-               :message (format nil "Unicode escape out of range: U+~X (must be U+0000 to U+10FFFF)" code)))
-      ;; Reject Unicode surrogate pairs (U+D800 to U+DFFF)
-      (when (and (>= code #xD800) (<= code #xDFFF))
-        (error 'types:toml-parse-error
-               :message (format nil "Unicode escape is a surrogate pair: U+~X (U+D800-U+DFFF not allowed)" code)))
-      (code-char code))))
+(defun write-hex-escape (lexer num-digits stream)
+  "Read NUM-DIGITS hexadecimal digits and write one Unicode scalar."
+  (let ((code 0))
+    (loop repeat num-digits
+          do (when (at-end-p lexer)
+               (error 'types:toml-parse-error
+                      :message (format nil "Incomplete hex escape sequence (expected ~D digits)"
+                                       num-digits)))
+             (let* ((ch (advance lexer))
+                    (digit (digit-char-p ch 16)))
+               (unless digit
+                 (error 'types:toml-parse-error
+                        :message (format nil "Invalid hex digit in escape sequence: ~C" ch)))
+               (setf code (+ (* 16 code) digit))))
+    (cond
+      ((or (> code #x10FFFF) (<= #xD800 code #xDFFF))
+       (error 'types:toml-parse-error
+              :message (format nil "Invalid Unicode scalar U+~X" code)))
+      ((< code char-code-limit)
+       (write-char (code-char code) stream))
+      (t
+       ;; ABCL represents a supplementary character as two UTF-16 units.
+       (let ((offset (- code #x10000)))
+         (write-char (code-char (+ #xD800 (ash offset -10))) stream)
+         (write-char (code-char (+ #xDC00 (logand offset #x3FF))) stream))))))
 
-(defun lex-escape-sequence (lexer)
-  "Lex an escape sequence after seeing backslash"
+(defun write-escape-sequence (lexer stream)
+  "Write the escape following a backslash to STREAM."
   (when (at-end-p lexer)
-    (error 'types:toml-parse-error
-           :message "Incomplete escape sequence at end of input"))
+    (error 'types:toml-parse-error :message "Incomplete escape sequence at end of input"))
   (let ((ch (advance lexer)))
     (case ch
-      (#\b #\Backspace)
-      (#\t #\Tab)
-      (#\n #\Newline)
-      (#\f #\Page)
-      (#\r #\Return)
-      (#\" #\")
-      (#\\ #\\)
-      (#\e #\Escape)
-      (#\u (parse-hex-escape lexer 4))      ; \uHHHH
-      (#\U (parse-hex-escape lexer 8))      ; \UHHHHHHHH
-      (t (error 'types:toml-parse-error
-                :message (format nil "Invalid escape sequence: \\~C" ch))))))
+      (#\u (write-hex-escape lexer 4 stream))
+      (#\U (write-hex-escape lexer 8 stream))
+      (otherwise
+       (write-char
+        (case ch
+          (#\b #\Backspace)
+          (#\t #\Tab)
+          (#\n #\Newline)
+          (#\f #\Page)
+          (#\r #\Return)
+          (#\e #\Escape)
+          ((#\" #\\) ch)
+          (otherwise
+           (error 'types:toml-parse-error
+                  :message (format nil "Invalid escape sequence: \\~C" ch))))
+        stream)))))
 
 (defun lex-string-token (lexer line col context)
   "Lex a basic or multi-line basic string"
@@ -386,9 +391,9 @@ Returns (values :continue nil) if quotes are part of content (caller should re-l
                                           ;; Not a line-ending backslash, restore position and parse escape
                                           (progn
                                             (setf (lexer-position lexer) saved-pos)
-                                            (write-char (lex-escape-sequence lexer) stream))))
+                                            (write-escape-sequence lexer stream))))
                                     ;; Regular escape sequence (not multiline)
-                                    (write-char (lex-escape-sequence lexer) stream)))
+                                    (write-escape-sequence lexer stream)))
 
                                ;; Newline in single-line string is error
                                ((and (not is-multiline) (char= ch #\Newline))

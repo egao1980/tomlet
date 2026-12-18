@@ -39,9 +39,9 @@
   #+sbcl
   (let ((bits #x7ff8000000000000))
     (sb-kernel:make-double-float (ldb (byte 32 32) bits)
-                                  (ldb (byte 32 0) bits)))
+                                 (ldb (byte 32 0) bits)))
   #+ccl
-  (ccl::nan-double)
+  1D+-0
   #+ecl
   (si::nan)
   #+clasp
@@ -60,7 +60,7 @@
   "Check if NUMBER is infinity (positive or negative)"
   (and (floatp number)
        #+sbcl (sb-ext:float-infinity-p number)
-       #+ccl (ccl::infinity-p number)
+       #+ccl (= (abs number) double-float-positive-infinity)
        #+ecl (ext:float-infinity-p number)
        #+clasp (ext:float-infinity-p number)
        #+abcl (system::float-infinity-p number)
@@ -74,7 +74,7 @@
   "Check if NUMBER is NaN (Not-a-Number)"
   (and (floatp number)
        #+sbcl (sb-ext:float-nan-p number)
-       #+ccl (ccl::nan-or-infinity-p number)
+       #+ccl (/= number number)
        #+ecl (ext:float-nan-p number)
        #+clasp (ext:float-nan-p number)
        #+abcl (system::float-nan-p number)

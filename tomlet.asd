@@ -1,6 +1,6 @@
 (defsystem "tomlet"
   :description "TOML parser for Common Lisp"
-  :version "0.1.1"
+  :version "0.1.2"
   :author "Eitaro Fukamachi"
   :license "MIT"
   :depends-on ("cl-ppcre")

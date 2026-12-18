@@ -152,7 +152,7 @@
 
   (testing "Not a number"
     (let ((result (tomlet:parse "not_a_number = nan")))
-      (ok (floatp (gethash "not_a_number" result))))))
+      (ok (float-utils:float-nan-p (gethash "not_a_number" result))))))
 
 (deftest test-key-value-order
   (testing "Keys are stored in order encountered"

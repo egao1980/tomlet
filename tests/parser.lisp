@@ -423,3 +423,29 @@
         (ok (= (length varieties) 2))
         (ok (string= (gethash "name" (aref varieties 0)) "red delicious"))
         (ok (string= (gethash "name" (aref varieties 1)) "granny smith"))))))
+
+(deftest test-array-of-tables-through-parent-tables
+  (testing "An implicit or explicit table inside the latest array element"
+    (let* ((doc (tomlet:parse "[[a]]
+[[a.b.c]]
+id = 1
+[[a]]
+[a.b]
+[[a.b.c]]
+id = 2"))
+           (items (gethash "a" doc)))
+      (ok (= 2 (length items)))
+      (loop for item across items
+            for id from 1
+            for children = (gethash "c" (gethash "b" item))
+            do (ok (= 1 (length children)))
+               (ok (= id (gethash "id" (aref children 0)))))))
+  (testing "Multiple array ancestors"
+    (let* ((doc (tomlet:parse "[[a]]
+[[a.b]]
+[[a.b.c]]
+id = 3"))
+           (a (aref (gethash "a" doc) 0))
+           (b (aref (gethash "b" a) 0))
+           (c (aref (gethash "c" b) 0)))
+      (ok (= 3 (gethash "id" c))))))

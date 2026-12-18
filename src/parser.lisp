@@ -595,48 +595,21 @@
                     (equal (subseq key 0 path-len) key-path))  ; key starts with key-path
           do (remhash key (parser-state-dotted-key-paths state))))
 
-  ;; Navigate to the parent table (if any)
-  ;; For nested array tables like [[fruit.variety]], we need to get the last
-  ;; element of the parent array [[fruit]]
-  (let ((parent-table (if (> (length key-path) 1)
-                          (let ((parent-path (butlast key-path)))
-                            ;; Check if parent is an array table
-                            (if (gethash parent-path
-                                        (parser-state-array-table-paths state))
-                                ;; Parent is an array table - get last element
-                                (let ((parent-parent (if (> (length parent-path) 1)
-                                                        (get-or-create-table (parser-state-result state)
-                                                                            (butlast parent-path))
-                                                        (parser-state-result state)))
-                                      (parent-key (car (last parent-path))))
-                                  (let ((parent-array (gethash parent-key parent-parent)))
-                                    (when (and parent-array (vectorp parent-array) (> (length parent-array) 0))
-                                      (aref parent-array (1- (length parent-array))))))
-                                ;; Parent is a regular table
-                                (get-or-create-table (parser-state-result state) parent-path)))
-                          (parser-state-result state)))
-        (final-key (car (last key-path))))
-
-    ;; Get or create the array at this key
-    (let ((array (gethash final-key parent-table)))
-      (cond
-        ((null array)
-         ;; Create new array
-         (setf array (make-array 0 :adjustable t :fill-pointer 0))
-         (setf (gethash final-key parent-table) array))
-        ((not (vectorp array))
-         ;; Key exists but isn't an array
-         (error 'types:toml-parse-error
-                :message (format nil "Cannot redefine ~A as array of tables" final-key)))
-        ((and (vectorp array) (not (adjustable-array-p array)))
-         ;; Key exists as a regular (non-adjustable) array, not an array-of-tables
-         (error 'types:toml-parse-error
-                :message (format nil "Cannot redefine static array ~A as array of tables" final-key))))
-
-      ;; Append a new table to the array
-      (let ((new-table (make-hash-table :test 'equal)))
-        (vector-push-extend new-table array)
-        new-table))))
+  ;; Resolve every array ancestor against its most recent element.
+  (let* ((parent (navigate-table-header state (butlast key-path)))
+         (key (car (last key-path)))
+         (array (or (gethash key parent)
+                    (setf (gethash key parent)
+                          (make-array 0 :adjustable t :fill-pointer 0))))
+         (item (make-hash-table :test 'equal)))
+    (unless (vectorp array)
+      (error 'types:toml-parse-error
+             :message (format nil "Cannot redefine ~A as array of tables" key)))
+    (unless (adjustable-array-p array)
+      (error 'types:toml-parse-error
+             :message (format nil "Cannot redefine static array ~A as array of tables" key)))
+    (vector-push-extend item array)
+    item))
 
 (defun path-has-array-table-prefix (path array-table-paths)
   "Check if any prefix of path is an array-table"

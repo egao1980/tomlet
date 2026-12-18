@@ -17,6 +17,7 @@
   :description "Test suite for tomlet"
   :depends-on ("tomlet"
                "rove"
+               #+ccl "babel"
                #+ecl "yason"
                #-ecl "com.inuoe.jzon")
   :pathname "tests"
@@ -25,4 +26,6 @@
   ((:file "lexer")
    (:file "parser")
    (:file "suite"))
-  :perform (test-op (o c) (symbol-call :rove '#:run :tomlet/tests)))
+  :perform (test-op (o c)
+                    (unless (symbol-call :rove '#:run :tomlet/tests)
+                      (error "Tomlet tests failed"))))

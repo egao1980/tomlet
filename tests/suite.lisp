@@ -126,14 +126,21 @@
     ;; Leave as is
     (t json-obj)))
 
+(defun read-fixture (path)
+  "Read UTF-8 strictly, including supplementary characters."
+  #+abcl
+  (java:jstatic "readString" "java.nio.file.Files"
+                (java:jcall "toPath" (java:jnew "java.io.File" (namestring path))))
+  #+ccl
+  (with-open-file (in path :element-type '(unsigned-byte 8))
+    (let ((bytes (make-array (file-length in) :element-type '(unsigned-byte 8))))
+      (read-sequence bytes in)
+      (babel:octets-to-string bytes :encoding :utf-8 :errorp t)))
+  #-(or abcl ccl)
+  (uiop:read-file-string path :external-format :utf-8))
+
 (defun run-valid-test (test-path)
   "Run a single valid test case."
-  #+abcl
-  ;; ABCL: char-code-limit of 65536 (16-bit, BMP only)
-  (when (or (search "quoted-unicode" test-path)
-            (search "multibyte-escape" test-path))
-    (skip (format nil "~A: skipped on ABCL (16-bit char-code-limit)" test-path))
-    (return-from run-valid-test))
   #+ecl
   ;; ECL: STREAM-DECODING-ERROR when reading files with high codepoints
   (when (search "comment/nonascii" test-path)
@@ -142,12 +149,12 @@
   (let* ((toml-file (merge-pathnames test-path *test-dir*))
          (json-file (merge-pathnames (uiop:strcat (subseq test-path 0 (- (length test-path) 5)) ".json")
                                      *test-dir*))
-         (toml-content (uiop:read-file-string toml-file))
+         (toml-content (read-fixture toml-file))
          #+ecl
          (expected-json (let ((yason:*parse-json-arrays-as-vectors* t))
-                          (yason:parse (uiop:read-file-string json-file))))
+                          (yason:parse (read-fixture json-file))))
          #-ecl
-         (expected-json (com.inuoe.jzon:parse (uiop:read-file-string json-file)))
+         (expected-json (com.inuoe.jzon:parse (read-fixture json-file)))
          (expected (json-to-toml-expected expected-json)))
     (let ((actual (tomlet:parse toml-content)))
       (ok (compare-toml-structures expected actual)
@@ -155,16 +162,9 @@
 
 (defun run-invalid-test (test-path)
   "Run a single invalid test case - parser should signal an error."
-  #+abcl
-  ;; ABCL doesn't properly reject invalid UTF-8 during file reading,
-  ;; and also cannot handle high Unicode codepoints (char-code-limit 65536)
-  (when (or (search "bad-utf8" test-path)
-            (search "bad-codepoint" test-path))
-    (skip (format nil "~A: skipped on ABCL (lenient UTF-8 or 16-bit char limit)" test-path))
-    (return-from run-invalid-test))
   (let* ((toml-file (merge-pathnames test-path *test-dir*))
          (toml-content (handler-case
-                           (uiop:read-file-string toml-file)
+                           (read-fixture toml-file)
                          (error ()
                            ;; File read error (e.g., UTF-8 decode error) counts as invalid
                            (ok t (format nil "~A: correctly rejected (file read error)" test-path))

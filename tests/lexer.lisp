@@ -259,6 +259,14 @@
       (ok (eq (lexer:token-type (first tokens)) :float))
       (ok (< (abs (- (lexer:token-value (first tokens)) 1000.5d0)) 0.001d0)))))
 
+(deftest negative-exponent-is-not-a-date
+  (loop for (text expected) in '(("1.23456e-4" 1.23456d-4)
+                                 ("1.23456E-4" 1.23456d-4)
+                                 ("123e-00004" 123d-4))
+        for token = (first (lexer:lex text))
+        do (ok (eq :float (lexer:token-type token)) text)
+           (ok (= expected (lexer:token-value token)) text)))
+
 (deftest test-position-tracking
   (testing "Line and column tracking"
     (let ((tokens (lexer:lex "key")))

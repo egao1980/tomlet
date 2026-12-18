@@ -506,42 +506,44 @@ Returns (values :continue nil) if quotes are part of content (caller should re-l
              (and (>= code 65) (<= code 90))   ; A-Z
              (and (>= code 97) (<= code 122)))))) ; a-z
 
+(defun bare-key-char-p (ch)
+  (or (ascii-alphanumericp ch) (char= ch #\-) (char= ch #\_)))
+
+(defun special-float-value (text)
+  (cond
+    ((member text '("inf" "+inf") :test #'string=)
+     float-utils:double-float-positive-infinity)
+    ((string= text "-inf")
+     float-utils:double-float-negative-infinity)
+    ((member text '("nan" "+nan" "-nan") :test #'string=)
+     float-utils:double-float-nan)))
+
+(defun scan-bare-key (lexer &optional prefix)
+  "Finish a bare key, preserving a PREFIX already scanned as a possible number."
+  (with-output-to-string (out)
+    (when prefix (write-string prefix out))
+    (loop until (at-end-p lexer)
+          while (bare-key-char-p (current-char lexer))
+          do (write-char (advance lexer) out))))
+
 (defun lex-bare-key-or-keyword (lexer line col)
-  "Lex a bare key or keyword (true, false, inf, nan)"
-  (let ((text (with-output-to-string (stream)
-                (loop while (and (not (at-end-p lexer))
-                                 (or (ascii-alphanumericp (current-char lexer))
-                                     (char= (current-char lexer) #\_)
-                                     (char= (current-char lexer) #\-)))
-                      do (write-char (advance lexer) stream)))))
+  "Lex a bare key or keyword (true, false, inf, nan)."
+  (let* ((text (scan-bare-key lexer))
+         (special (special-float-value text)))
     (cond
       ((string= text "true")
        (make-token :type :boolean :value t :line line :column col))
       ((string= text "false")
        (make-token :type :boolean :value nil :line line :column col))
-      ((or (string= text "inf") (string= text "+inf"))
-       (make-token :type :float :value float-utils:double-float-positive-infinity :line line :column col))
-      ((string= text "-inf")
-       (make-token :type :float :value float-utils:double-float-negative-infinity :line line :column col))
-      ((or (string= text "nan") (string= text "+nan") (string= text "-nan"))
-       (make-token :type :float :value float-utils:double-float-nan :line line :column col))
+      (special
+       (make-token :type :float :value special :line line :column col))
       (t
        (make-token :type :bare-key :value text :line line :column col)))))
 
-(defun lex-bare-key-conservative (lexer line col)
-  "Lex a bare key without trying datetime/number parsing.
-   Used in key context where '1.2' should be two keys '1' and '2', not a float.
-   Collects ASCII alphanumeric characters, digits, hyphens, and underscores."
-  (make-token :type :bare-key
-              :value (with-output-to-string (stream)
-                       (loop while (and (not (at-end-p lexer))
-                                        (let ((ch (current-char lexer)))
-                                          (or (ascii-alphanumericp ch)
-                                              (char= ch #\-)
-                                              (char= ch #\_))))
-                             do (write-char (advance lexer) stream)))
-              :line line
-              :column col))
+(defun lex-bare-key-conservative (lexer line col &optional prefix)
+  "In key context 1.2 means two keys, so leave the dot for the next token."
+  (make-token :type :bare-key :line line :column col
+              :value (scan-bare-key lexer prefix)))
 
 ;;; Number and datetime lexing
 
@@ -758,111 +760,51 @@ Returns (values :continue nil) if quotes are part of content (caller should re-l
       (t
        (parse-integer clean)))))
 
+(defun datetime-prefix-p (text)
+  "Recognize the separators in YYYY-MM-DD or HH:MM:SS.
+PARSE-DATETIME-STRING validates the fields and any suffix."
+  (and (>= (length text) 8)
+       (digit-char-p (char text 0))
+       (or (and (char= (char text 2) #\:)
+                (char= (char text 5) #\:))
+           (and (>= (length text) 10)
+                (char= (char text 4) #\-)
+                (char= (char text 7) #\-)))))
+
 (defun lex-number-or-datetime (lexer line col)
-  "Lex a number (integer/float) or datetime"
-  (let ((text (with-output-to-string (stream)
-                ;; Collect all characters that could be part of number or datetime
-                (loop while (and (not (at-end-p lexer))
-                                 (or (digit-char-p (current-char lexer))
-                                     (member (current-char lexer)
-                                            '(#\+ #\- #\_ #\. #\e #\E #\x #\X #\o #\O #\b #\B #\: #\T #\t #\Z #\z
-                                              #\a #\A #\b #\B #\c #\C #\d #\D #\e #\E #\f #\F
-                                              #\i #\I #\n #\N)) ; for inf and nan
-                                     ;; Include space if it might be a datetime separator (date followed by time)
-                                     (and (char= (current-char lexer) #\Space)
-                                          (let ((next-ch (peek-char-at lexer 1)))
-                                            (and next-ch (digit-char-p next-ch))))))
-                      do (write-char (advance lexer) stream)))))
-      ;; Check for special float values first
+  "Read a numeric or date/time token, falling back to a bare key."
+  (let* ((text (with-output-to-string (out)
+                 (loop for ch = (current-char lexer)
+                       while (and ch
+                                  (or (digit-char-p ch)
+                                      (find ch "+-_.:xXoOtTzZaAbBcCdDeEfFiInN")
+                                      ;; A space can separate a date from its time.
+                                      (and (char= ch #\Space)
+                                           (let ((next (peek-char-at lexer 1)))
+                                             (and next (digit-char-p next))))))
+                       do (write-char (advance lexer) out))))
+         (special (special-float-value text)))
+    (flet ((token (type value)
+             (make-token :type type :value value :line line :column col)))
       (cond
-        ((or (string= text "inf") (string= text "+inf"))
-         (make-token :type :float :value float-utils:double-float-positive-infinity :line line :column col))
-        ((string= text "-inf")
-         (make-token :type :float :value float-utils:double-float-negative-infinity :line line :column col))
-        ((or (string= text "nan") (string= text "+nan") (string= text "-nan"))
-         (make-token :type :float :value float-utils:double-float-nan :line line :column col))
-
-        ;; Try to discriminate between datetime and number
-        ;; Datetime has format: YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS, or HH:MM:SS
-        ;; Date or datetime
-        ;; Must have : for time, or - in date position (not after e/E for exponent)
-        ((or (and (find #\: text)
-                  (or (find #\T text)  ; datetime with T separator
-                      (and (>= (length text) 8)  ; time-only HH:MM:SS
-                           (digit-char-p (char text 0))
-                           (= (count #\: text) 2))))
-             ;; Date format: YYYY-MM-DD
-             ;; Must start with digit (not + or -), and have - in proper position
-             (and (>= (length text) 10)
-                  (digit-char-p (char text 0))
-                  (find #\- text)
-                  ;; Ensure - appears in date position (after 4 digits), not as sign
-                  (>= (position #\- text) 4)))
-         ;; Parse datetime string into appropriate struct
-         (handler-case
-             (make-token :type :datetime
-                         :value (parse-datetime-string text)
-                         :line line
-                         :column col)
+        (special (token :float special))
+        ((datetime-prefix-p text)
+         (handler-case (token :datetime (parse-datetime-string text))
            (error (e)
-             ;; If datetime parsing fails, it might be a bare key like "2000-datetime"
-             ;; Continue collecting remaining bare key characters
-             (let ((full-text (with-output-to-string (stream)
-                                (write-string text stream)
-                                (loop while (and (not (at-end-p lexer))
-                                                 (or (ascii-alphanumericp (current-char lexer))
-                                                     (char= (current-char lexer) #\_)
-                                                     (char= (current-char lexer) #\-)))
-                                      do (write-char (advance lexer) stream)))))
-               ;; Check if the full text looks like a valid bare key
-               (if (every (lambda (c) (or (ascii-alphanumericp c) (char= c #\-) (char= c #\_))) full-text)
-                   (make-token :type :bare-key :value full-text :line line :column col)
-                   (error 'types:toml-parse-error
-                          :message (format nil "Invalid datetime: ~A (~A)" text e)
-                          :line line
-                          :column col))))))
-
-        ;; Number or bare key (if parsing fails and it looks like a key)
+             (if (every #'bare-key-char-p text)
+                 (lex-bare-key-conservative lexer line col text)
+                 (error 'types:toml-parse-error
+                        :message (format nil "Invalid datetime: ~A (~A)" text e)
+                        :line line :column col)))))
+        ((and (not (at-end-p lexer)) (bare-key-char-p (current-char lexer)))
+         (lex-bare-key-conservative lexer line col text))
         (t
-         ;; Check if there are more bare-key characters after the collected text
-         ;; If so, this is a bare key like "1key", not a number
-         (if (and (not (at-end-p lexer))
-                  (let ((ch (current-char lexer)))
-                    (or (and (characterp ch)
-                             (let ((code (char-code ch)))
-                               (or (and (>= code 65) (<= code 90))   ; A-Z
-                                   (and (>= code 97) (<= code 122))))) ; a-z
-                        (char= ch #\_))))
-             ;; Continue collecting as bare key
-             (let ((full-text (with-output-to-string (stream)
-                                (write-string text stream)
-                                (loop while (and (not (at-end-p lexer))
-                                                 (or (ascii-alphanumericp (current-char lexer))
-                                                     (char= (current-char lexer) #\_)
-                                                     (char= (current-char lexer) #\-)))
-                                      do (write-char (advance lexer) stream)))))
-               (make-token :type :bare-key :value full-text :line line :column col))
-             ;; Try to parse as number
-             (handler-case
-                 (let ((value (parse-number-string text)))
-                   (make-token :type (if (integerp value) :integer :float)
-                               :value value
-                               :line line
-                               :column col))
-               (error (e)
-                 ;; Check for signed inf/nan
-                 (cond
-                   ((or (string= text "+inf") (string= text "inf"))
-                    (make-token :type :float :value float-utils:double-float-positive-infinity :line line :column col))
-                   ((string= text "-inf")
-                    (make-token :type :float :value float-utils:double-float-negative-infinity :line line :column col))
-                   ((or (string= text "nan") (string= text "+nan") (string= text "-nan"))
-                    (make-token :type :float :value float-utils:double-float-nan :line line :column col))
-                   ;; If number parsing fails and text looks like a bare key, return as bare key
-                   ((every (lambda (c) (or (ascii-alphanumericp c) (char= c #\-) (char= c #\_) (char= c #\+))) text)
-                    (make-token :type :bare-key :value text :line line :column col))
-                   (t
-                    (error 'types:toml-parse-error
-                           :message (format nil "Invalid number format: ~A (~A)" text e)
-                           :line line
-                           :column col))))))))))
+         (handler-case
+             (let ((value (parse-number-string text)))
+               (token (if (integerp value) :integer :float) value))
+           (error (e)
+             (if (every (lambda (ch) (or (bare-key-char-p ch) (char= ch #\+))) text)
+                 (token :bare-key text)
+                 (error 'types:toml-parse-error
+                        :message (format nil "Invalid number format: ~A (~A)" text e)
+                        :line line :column col)))))))))
